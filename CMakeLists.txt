@@ -81,6 +81,10 @@ install(FILES
     ${CMAKE_CURRENT_BINARY_DIR}/ngspice_blocks.${PROJECT_VERSION_UNDERSCORE}.pslkblp.yaml
     DESTINATION ${PLUGIN_INSTALL_DIR})
 
+install(
+    DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/toolkit_ngspice_plugin/
+    DESTINATION ${PLUGIN_INSTALL_DIR}/toolkit_block_libraries/toolkit_ngspice_plugin)
+
 include(CMakePackageConfigHelpers)
 
 install(EXPORT BlockTypeSupportsNgspiceSupportTargets

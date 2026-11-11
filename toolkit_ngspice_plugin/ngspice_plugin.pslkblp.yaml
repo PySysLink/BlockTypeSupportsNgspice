@@ -1,0 +1,32 @@
+pluginName: ngspice_plugin
+pluginType: highLevelBlockLibrary
+blockType: high_level
+metadata:
+  pythonFilename: ngspice_plugin.py
+blockLibraries:
+  - name: ngspice_library
+    blockTypes:
+      - name: Ngspice
+        configurationValues:
+          - name: NetlistPath
+            defaultValue: ""
+            type: string
+          - name: InputSources
+            defaultValue: []
+            type: string[]
+          - name: OutputVectors
+            defaultValue: []
+            type: string[]
+          - name: SampleTime
+            defaultValue: -1
+            type: double
+        inputPortNumber: length(InputSources)
+        outputPortNumber: length(OutputVectors)
+        inputPortTypes:
+          all:
+            port_category: FullySupportedSignalValue
+            signal_value_type: double
+        outputPortTypes:
+          all:
+            port_category: FullySupportedSignalValue
+            signal_value_type: double

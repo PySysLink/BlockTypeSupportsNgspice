@@ -82,3 +82,29 @@ input before continuing. This avoids changing breakpoints while ngspice's
 background thread is running. Circuit rewinds, skipped sample steps, AC/DC
 analyses, and synchronization across different circuit partitions are not
 supported.
+
+## Toolkit high-level block
+
+The installed `toolkit_ngspice_plugin` adds an `Ngspice` high-level block. Set
+`NetlistPath`, choose the netlist's `external` voltage/current sources in
+`InputSources`, choose transient vectors such as `v(out)` and `i(Vdrive)` in
+`OutputVectors`, and set `SampleTime`. Its block inspector lists detected
+external sources, transient directives, circuit elements, and node-voltage
+suggestions.
+
+During compilation, the plugin copies the ngspice library once per Ngspice
+block and writes paths into the generated low-level blocks. The copies are
+stored under `<PSLK directory>/build/ngspice/<PSLK name>/` as
+`libngspice_1.so`, `libngspice_2.so`, and so on. They are build outputs, not
+temporary files; keep them available while running the generated low-level
+system.
+
+By default, the plugin searches common Linux library directories for
+`libngspice.so`. To use another installation, add a path to the model's toolkit
+configuration file:
+
+```yaml
+ngspice_library_path: /path/to/libngspice.so
+```
+
+Relative library paths are resolved relative to the toolkit configuration file.
