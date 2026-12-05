@@ -12,10 +12,10 @@ blockLibraries:
         configurationValues:
           - name: NetlistPath
             defaultValue: ""
-            type: string
+            type: file
           - name: NgspiceLibraryPath
             defaultValue: ""
-            type: string
+            type: file
           - name: InputSources
             defaultValue: []
             type: string[]
