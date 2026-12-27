@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include <PySysLinkBase/SpdlogManager.h>
 
 #include <cmath>
 #include <filesystem>
@@ -11,7 +10,6 @@
 #include <string>
 #include <vector>
 
-#include "LoggerInstance.h"
 #include "SimulationBlockNgspice.h"
 
 using namespace PySysLinkBase;
@@ -30,12 +28,6 @@ namespace
         protected:
             void SetUp() override
             {
-                if (!spdlog::get("default_pysyslink"))
-                {
-                    SpdlogManager::ConfigureDefaultLogger();
-                }
-                SpdlogManager::SetLogLevel(LogLevel::off);
-                BlockTypeSupports::NgspiceSupport::LoggerInstance::SetLogger(spdlog::get("default_pysyslink"));
                 try
                 {
                     NgspiceApi api(NGSPICE_LIBRARY_PATH);

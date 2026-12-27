@@ -11,12 +11,9 @@ FetchContent_MakeAvailable(googletest)
 set(NGSPICE_TEST_LIBRARY_PATH "" CACHE FILEPATH "The ngspice shared library for the tests. By default, the one that the system finds.")
 
 find_package(Eigen3 REQUIRED NO_MODULE)
-find_package(fmt REQUIRED)
-find_package(spdlog REQUIRED)
 
 add_executable(NgspiceTests
     Ngspice_test.cpp
-    ${PROJECT_SOURCE_DIR}/src/LoggerInstance.cpp
 )
 target_include_directories(NgspiceTests PRIVATE ${PROJECT_SOURCE_DIR}/src ${PySysLinkBase_INCLUDE_DIRS})
 target_compile_definitions(NgspiceTests PRIVATE
@@ -25,7 +22,8 @@ target_compile_definitions(NgspiceTests PRIVATE
     LIBRARY_WITHOUT_NGSPICE="$<TARGET_FILE:BlockTypeSupportsNgspiceSupport>"
 )
 target_link_libraries(NgspiceTests PRIVATE
-    PySysLinkBase::PySysLinkBase gtest_main spdlog::spdlog_header_only Eigen3::Eigen yaml-cpp fmt::fmt ${CMAKE_DL_LIBS})
+    PySysLinkBase::PySysLinkBase gtest_main Eigen3::Eigen yaml-cpp ${CMAKE_DL_LIBS})
+pysyslink_link_logging(NgspiceTests)
 add_dependencies(NgspiceTests BlockTypeSupportsNgspiceSupport)
 
 include(GoogleTest)

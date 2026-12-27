@@ -1,8 +1,7 @@
 #include <PySysLinkBase/IBlockFactory.h>
 
 #include "BlockFactoryNgspice.h"
-#include "LoggerInstance.h"
-#include "spdlog/spdlog.h"
+#include <PySysLinkBase/Logging.h>
 
 extern "C" void RegisterBlockFactories(
     std::map<std::string, std::shared_ptr<PySysLinkBase::IBlockFactory>>& registry,
@@ -14,7 +13,4 @@ extern "C" void RegisterBlockFactories(
 }
 
 
-extern "C" void RegisterSpdlogLogger(std::shared_ptr<spdlog::logger> logger) {
-    BlockTypeSupports::NgspiceSupport::LoggerInstance::SetLogger(logger);
-    BlockTypeSupports::NgspiceSupport::LoggerInstance::GetLogger()->debug("Logger from plugin BlockTypeSupportsNgspice!");
-}
+PSL_DEFINE_PLUGIN_LOGGER("plugin/ngspice");

@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "LoggerInstance.h"
+#include <PySysLinkBase/Logging.h>
 #include "NgspiceApi.h"
 
 namespace BlockTypeSupports::NgspiceSupport
@@ -255,7 +255,7 @@ namespace BlockTypeSupports::NgspiceSupport
             // Messages start with the stream where ngspice would write them
             const bool isError = message.rfind("stderr", 0) == 0;
             const std::string text = message.substr(std::min<std::size_t>(message.find(' '), message.size() - 1) + 1);
-            LoggerInstance::GetLogger()->log(isError ? spdlog::level::warn : spdlog::level::debug, "ngspice: {}", text);
+            PSL_LOG(isError ? PSL_LEVEL_WARNING : PSL_LEVEL_DEBUG, "plugin/ngspice", "ngspice: {}", text);
             if (isError)
             {
                 constexpr std::size_t maximumSize = 4096;
