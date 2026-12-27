@@ -4,7 +4,6 @@ import html
 import json
 import os
 from pathlib import Path
-import shutil
 
 import yaml
 import pysyslink_toolkit
@@ -14,11 +13,6 @@ from pysyslink_toolkit.LowLevelBlockStructure import LowLevelBlock, LowLevelBloc
 
 
 class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
-    def __init__(self, block_library_plugin_config):
-        super().__init__(block_library_plugin_config)
-        self._library_indices = {}
-        self._next_library_index = 1
-
     def _compile_block(
         self, high_level_block: HighLevelBlock, pslk_path: str
     ) -> LowLevelBlockStructure:
@@ -32,9 +26,7 @@ class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
         )
         self._validate_input_sources(input_sources, inspection, netlist_path)
 
-        library_path = self._copy_library(
-            high_level_block, pslk_path
-        )
+        library_path = str(self._get_ngspice_library_path(pslk_path))
         block = LowLevelBlock(
             id=high_level_block.id,
             name=f"Ngspice {high_level_block.label} Low Level",
@@ -55,8 +47,8 @@ class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
                 "NgspiceLibraryPath[string]": library_path,
                 "InputSources[vector<string>]": list(input_sources),
                 "OutputVectors[vector<string>]": list(output_vectors),
-                "SampleTime[double]": self._get_property_value(
-                    high_level_block, "SampleTime", -1
+                "SampleTime[double]": float(
+                    self._get_property_value(high_level_block, "SampleTime", -1)
                 ),
             },
         )
@@ -175,25 +167,36 @@ class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
             raise FileNotFoundError(f"Ngspice netlist does not exist: {path}")
         return path
 
-    @staticmethod
-    def _logical_netlist_lines(netlist_path):
+    def _logical_netlist_lines(self, text, directory, included=()):
+        """Lines without comments, with the continuation lines joined and the included files inserted"""
         logical_lines = []
-        for raw_line in netlist_path.read_text(encoding="utf-8").splitlines():
-            stripped = raw_line.lstrip()
-            if not stripped or stripped.startswith("*"):
-                continue
-            line = raw_line.split("$", 1)[0].strip()
-            if not line:
+        for raw_line in text.splitlines():
+            line = raw_line.split("$", 1)[0].split(";", 1)[0].strip()
+            if not line or line.startswith("*"):
                 continue
             if line.startswith("+") and logical_lines:
                 logical_lines[-1] += " " + line[1:].strip()
             else:
                 logical_lines.append(line)
-        return logical_lines
+
+        result = []
+        for line in logical_lines:
+            result.append(line)
+            directive, _, argument = line.partition(" ")
+            if directive.lower() in (".include", ".inc"):
+                path = (directory / argument.strip().strip("\"'")).resolve()
+                # ngspice reports the missing files
+                if path.is_file() and path not in included:
+                    result.extend(self._logical_netlist_lines(
+                        path.read_text(encoding="utf-8"), path.parent, (*included, path)
+                    ))
+        return result
 
     def _inspect_netlist(self, netlist_path):
-        lines = self._logical_netlist_lines(netlist_path)
-        title = next((line for line in lines if line), netlist_path.name)
+        # The first line is always the title, even if it looks like a comment or an element
+        title, _, text = netlist_path.read_text(encoding="utf-8").partition("\n")
+        title = title.lstrip("* \t").strip() or netlist_path.name
+        lines = self._logical_netlist_lines(text, netlist_path.parent, (netlist_path,))
         elements = []
         external_sources = []
         nodes = set()
@@ -203,7 +206,7 @@ class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
             "q": 3, "j": 3, "m": 4, "e": 4, "g": 4,
         }
 
-        for line in lines[1:]:
+        for line in lines:
             tokens = line.split()
             if not tokens:
                 continue
@@ -263,25 +266,6 @@ class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
                 f"InputSources must name external V/I sources declared in "
                 f"{netlist_path}: {', '.join(invalid)}"
             )
-
-    def _copy_library(self, block, pslk_path):
-        block_id = block.id
-        if block_id not in self._library_indices:
-            self._library_indices[block_id] = self._next_library_index
-            self._next_library_index += 1
-        index = self._library_indices[block_id]
-
-        source = self._get_ngspice_library_path(pslk_path)
-        build_directory = (
-            Path(pslk_path).resolve().parent
-            / "build"
-            / "ngspice"
-            / Path(pslk_path).stem
-        )
-        build_directory.mkdir(parents=True, exist_ok=True)
-        destination = build_directory / f"libngspice_{index}.so"
-        shutil.copy2(source, destination)
-        return str(destination)
 
     def _get_ngspice_library_path(self, pslk_path):
         toolkit_config_path = self._get_toolkit_config_path(pslk_path)

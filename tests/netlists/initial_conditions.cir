@@ -1,0 +1,7 @@
+RC filter with a time constant of 1 ms, that starts charged
+Vdrive in 0 dc 0 external
+R1 in out 1k
+C1 out 0 1u ic=4
+.options reltol=1e-5
+.tran 1m 20m 0 10u uic
+.end

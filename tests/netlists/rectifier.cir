@@ -1,0 +1,7 @@
+Half wave rectifier
+Vdrive in 0 dc 0 external
+D1 in out diode
+R1 out 0 1k
+.model diode D(IS=1e-14)
+.tran 1m 20m
+.end

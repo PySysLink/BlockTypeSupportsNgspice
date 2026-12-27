@@ -3,29 +3,24 @@
 
 #include <PySysLinkBase/IBlockFactory.h>
 
+#include <map>
 #include <memory>
 #include <string>
-#include <utility>
 
 #include "SimulationBlockNgspice.h"
 
-namespace BlockTypeSupports::NgspiceSupport {
-
-class BlockFactoryNgspice : public PySysLinkBase::IBlockFactory {
-public:
-    explicit BlockFactoryNgspice(
-        const std::map<std::string, PySysLinkBase::ConfigurationValue>&)
-    {}
-
-    std::shared_ptr<PySysLinkBase::ISimulationBlock> CreateBlock(
-        std::map<std::string, PySysLinkBase::ConfigurationValue> configuration,
-        std::shared_ptr<PySysLinkBase::IBlockEventsHandler> eventHandler) override
+namespace BlockTypeSupports::NgspiceSupport
+{
+    class BlockFactoryNgspice : public PySysLinkBase::IBlockFactory
     {
-        return std::make_shared<SimulationBlockNgspice>(
-            std::move(configuration), std::move(eventHandler));
-    }
-};
+    public:
+        explicit BlockFactoryNgspice(const std::map<std::string, PySysLinkBase::ConfigurationValue>&) {}
 
-}  // namespace BlockTypeSupports::NgspiceSupport
+        std::shared_ptr<PySysLinkBase::ISimulationBlock> CreateBlock(std::map<std::string, PySysLinkBase::ConfigurationValue> configuration, std::shared_ptr<PySysLinkBase::IBlockEventsHandler> eventHandler) override
+        {
+            return std::make_shared<SimulationBlockNgspice>(configuration, eventHandler);
+        }
+    };
+} // namespace BlockTypeSupports::NgspiceSupport
 
-#endif
+#endif /* BLOCK_TYPE_SUPPORTS_NGSPICE_BLOCK_FACTORY_H */

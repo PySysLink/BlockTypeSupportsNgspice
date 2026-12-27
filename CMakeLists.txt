@@ -29,32 +29,7 @@ add_subdirectory(src)
 
 include(CTest)
 if(BUILD_TESTING)
-    set(
-        NGSPICE_TEST_LIBRARY_PATH
-        ""
-        CACHE FILEPATH
-        "Explicit ngspice shared-library path used only by integration tests")
-    add_executable(ngspice_block_test tests/ngspice_block_test.cpp)
-    add_dependencies(ngspice_block_test BlockTypeSupportsNgspiceSupport)
-    target_include_directories(ngspice_block_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(ngspice_block_test
-        PRIVATE
-            PySysLinkBase::PySysLinkBase
-            ${CMAKE_DL_LIBS})
-    if(NGSPICE_TEST_LIBRARY_PATH)
-        add_test(
-            NAME ngspice_block_test
-            COMMAND ngspice_block_test
-                ${NGSPICE_TEST_LIBRARY_PATH}
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/rc_step.cir
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/rc_step_slow.cir
-                $<TARGET_FILE:BlockTypeSupportsNgspiceSupport>)
-        set_tests_properties(ngspice_block_test PROPERTIES TIMEOUT 20)
-    else()
-        message(STATUS
-            "Ngspice integration test disabled; set NGSPICE_TEST_LIBRARY_PATH "
-            "to run it")
-    endif()
+    add_subdirectory(tests)
 endif()
 
 install(DIRECTORY src/

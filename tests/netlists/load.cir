@@ -1,0 +1,9 @@
+A 10 V source with a resistance of 2 ohm and an external load
+Vsource supply 0 dc 10
+R1 supply out 2
+C1 out 0 1n
+Iload out 0 dc 0 external
+Vsense out load 0
+R2 load 0 1k
+.tran 1m 20m
+.end

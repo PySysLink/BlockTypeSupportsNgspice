@@ -10,170 +10,125 @@
 #include <PySysLinkBase/SampleTime.h>
 
 #include <cmath>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "NgspiceSession.h"
 
-namespace BlockTypeSupports::NgspiceSupport {
-
-class SimulationBlockNgspice : public PySysLinkBase::ISimulationBlock {
-public:
-    SimulationBlockNgspice(
-        std::map<std::string, PySysLinkBase::ConfigurationValue> configuration,
-        std::shared_ptr<PySysLinkBase::IBlockEventsHandler> eventHandler)
-        : ISimulationBlock(configuration, std::move(eventHandler)),
-          inputSources_(getNames(configuration, "InputSources")),
-          outputVectors_(getNames(configuration, "OutputVectors"))
+namespace BlockTypeSupports::NgspiceSupport
+{
+    // Discrete block. The circuit is simulated from one time hit to the next one at the beginning of the next one, with the
+    // inputs of the first one held. So the outputs are always the ones for the current time.
+    class SimulationBlockNgspice : public PySysLinkBase::ISimulationBlock
     {
-        for (std::size_t index = 0; index < inputSources_.size(); ++index) {
-            inputPorts_.push_back(std::make_shared<PySysLinkBase::InputPort>(
-                false,
-                std::make_shared<PySysLinkBase::SignalValue<double>>(0.0)));
-        }
-        for (std::size_t index = 0; index < outputVectors_.size(); ++index) {
-            outputPorts_.push_back(std::make_shared<PySysLinkBase::OutputPort>(
-                std::make_shared<PySysLinkBase::SignalValue<double>>(0.0)));
-        }
+    private:
+        std::vector<std::shared_ptr<PySysLinkBase::InputPort>> inputPorts;
+        std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> outputPorts;
+        std::unique_ptr<NgspiceSession> session;
+        std::shared_ptr<PySysLinkBase::SampleTime> sampleTime;
 
-        const auto netlistPath =
-            PySysLinkBase::ConfigurationValueManager::TryGetConfigurationValue<
-                std::string>("NetlistPath", configuration);
-        const auto ngspiceLibraryPath =
-            PySysLinkBase::ConfigurationValueManager::TryGetConfigurationValue<
-                std::string>("NgspiceLibraryPath", configuration);
-        session_ = std::make_unique<NgspiceSession>(
-            ngspiceLibraryPath, netlistPath, inputSources_, outputVectors_);
+        std::vector<double> inputs;
+        bool isStarted = false;
+        double startTime = 0.0;
+        double lastTime = 0.0;
 
-        const double sampleTime =
-            PySysLinkBase::ConfigurationValueManager::TryGetConfigurationValue<
-                double>("SampleTime", configuration);
-        if (!std::isfinite(sampleTime) ||
-            (sampleTime <= 0.0 && sampleTime != -1.0)) {
-            throw std::invalid_argument(
-                "SampleTime must be greater than 0 or equal to -1 for inherited "
-                "sample time");
-        }
-        if (sampleTime == -1.0) {
-            sampleTime_ = std::make_shared<PySysLinkBase::SampleTime>(
-                PySysLinkBase::SampleTimeType::inherited,
-                std::vector<PySysLinkBase::SampleTimeType>{
-                    PySysLinkBase::SampleTimeType::discrete});
-        } else {
-            sampleTime_ = std::make_shared<PySysLinkBase::SampleTime>(
-                PySysLinkBase::SampleTimeType::discrete, sampleTime);
-        }
-    }
-
-    const std::shared_ptr<PySysLinkBase::SampleTime> GetSampleTime() const override
-    {
-        return sampleTime_;
-    }
-
-    void SetSampleTime(
-        std::shared_ptr<PySysLinkBase::SampleTime> sampleTime) override
-    {
-        sampleTime_ = std::move(sampleTime);
-    }
-
-    std::vector<std::shared_ptr<PySysLinkBase::InputPort>> GetInputPorts() const override
-    {
-        return inputPorts_;
-    }
-
-    const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> GetOutputPorts()
-        const override
-    {
-        return outputPorts_;
-    }
-
-    const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>>
-    _ComputeOutputsOfBlock(
-        const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime,
-        double currentTime,
-        bool = false) override
-    {
-        if (sampleTime == nullptr ||
-            sampleTime->GetSampleTimeType() !=
-                PySysLinkBase::SampleTimeType::discrete) {
-            throw std::invalid_argument(
-                "Ngspice block requires a discrete sample time");
-        }
-        const double stepSize = sampleTime->GetDiscreteSampleTime();
-        if (!std::isfinite(currentTime) || !std::isfinite(stepSize) ||
-            stepSize <= 0.0) {
-            throw std::invalid_argument(
-                "Ngspice block requires finite time and a positive sample time");
-        }
-
-        if (hasStepped_) {
-            const double tolerance =
-                std::max(1e-15, 1e-9 * std::max(std::abs(currentTime), stepSize));
-            if (std::abs(currentTime - lastStepStartTime_) <= tolerance) {
-                return outputPorts_;
+        static std::vector<std::string> GetNames(const std::map<std::string, PySysLinkBase::ConfigurationValue>& configuration, const std::string& key)
+        {
+            if (configuration.find(key) == configuration.end())
+            {
+                return {};
             }
-            if (std::abs(currentTime - lastStepEndTime_) > tolerance) {
-                throw std::runtime_error(
-                    "Ngspice block does not support time rollback or skipped "
-                    "discrete steps");
+            return PySysLinkBase::ConfigurationValueManager::TryGetConfigurationValue<std::vector<std::string>>(key, configuration);
+        }
+
+        static std::shared_ptr<PySysLinkBase::SampleTime> CreateSampleTime(double period)
+        {
+            if (period == -1.0)
+            {
+                return std::make_shared<PySysLinkBase::SampleTime>(PySysLinkBase::SampleTimeType::inherited, std::vector<PySysLinkBase::SampleTimeType>{PySysLinkBase::SampleTimeType::discrete});
+            }
+            if (!std::isfinite(period) || period <= 0.0)
+            {
+                throw std::invalid_argument("SampleTime must be greater than 0 or equal to -1 for inherited sample time.");
+            }
+            return std::make_shared<PySysLinkBase::SampleTime>(PySysLinkBase::SampleTimeType::discrete, period);
+        }
+
+        void SetOutputs(const std::vector<double>& values)
+        {
+            for (std::size_t i = 0; i < this->outputPorts.size(); i++)
+            {
+                this->outputPorts[i]->SetValue(std::make_shared<PySysLinkBase::SignalValue<double>>(values[i]));
             }
         }
 
-        std::vector<double> inputValues;
-        inputValues.reserve(inputPorts_.size());
-        for (const auto& inputPort : inputPorts_) {
-            inputValues.push_back(
-                inputPort->GetValue()->TryCastToTyped<double>()->GetPayload());
+    public:
+        SimulationBlockNgspice(std::map<std::string, PySysLinkBase::ConfigurationValue> configuration, std::shared_ptr<PySysLinkBase::IBlockEventsHandler> eventHandler)
+            : ISimulationBlock(configuration, eventHandler)
+        {
+            using PySysLinkBase::ConfigurationValueManager;
+            const auto inputSources = GetNames(configuration, "InputSources");
+            const auto outputVectors = GetNames(configuration, "OutputVectors");
+            for (std::size_t i = 0; i < inputSources.size(); i++)
+            {
+                this->inputPorts.push_back(std::make_shared<PySysLinkBase::InputPort>(false, std::make_shared<PySysLinkBase::SignalValue<double>>(0.0)));
+            }
+            for (std::size_t i = 0; i < outputVectors.size(); i++)
+            {
+                this->outputPorts.push_back(std::make_shared<PySysLinkBase::OutputPort>(std::make_shared<PySysLinkBase::SignalValue<double>>(0.0)));
+            }
+            this->inputs.resize(inputSources.size(), 0.0);
+
+            this->sampleTime = CreateSampleTime(ConfigurationValueManager::TryGetConfigurationValue<double>("SampleTime", configuration));
+            const auto libraryPath = configuration.count("NgspiceLibraryPath") ? ConfigurationValueManager::TryGetConfigurationValue<std::string>("NgspiceLibraryPath", configuration) : "";
+            this->session = std::make_unique<NgspiceSession>(libraryPath, ConfigurationValueManager::TryGetConfigurationValue<std::string>("NetlistPath", configuration), inputSources, outputVectors);
         }
 
-        const auto outputValues =
-            session_->advance(currentTime, stepSize, inputValues);
-        for (std::size_t index = 0; index < outputPorts_.size(); ++index) {
-            auto value =
-                outputPorts_[index]->GetValue()->TryCastToTyped<double>();
-            value->SetPayload(outputValues[index]);
-            outputPorts_[index]->SetValue(
-                std::make_shared<PySysLinkBase::SignalValue<double>>(*value));
+        const std::shared_ptr<PySysLinkBase::SampleTime> GetSampleTime() const override { return this->sampleTime; }
+        void SetSampleTime(std::shared_ptr<PySysLinkBase::SampleTime> sampleTime) override { this->sampleTime = sampleTime; }
+        std::vector<std::shared_ptr<PySysLinkBase::InputPort>> GetInputPorts() const override { return this->inputPorts; }
+        const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> GetOutputPorts() const override { return this->outputPorts; }
+
+        const std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> _ComputeOutputsOfBlock(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double currentTime, bool isMinorStep) override
+        {
+            if (!this->isStarted)
+            {
+                this->startTime = currentTime; // The time of the circuit always starts at 0
+                this->isStarted = true;
+                this->SetOutputs(this->session->Start());
+            }
+            else if (currentTime > this->lastTime)
+            {
+                this->SetOutputs(this->session->AdvanceTo(currentTime - this->startTime, this->inputs));
+            }
+            else if (currentTime < this->lastTime)
+            {
+                throw std::runtime_error("A ngspice block cannot go back in time");
+            }
+            this->lastTime = currentTime;
+            return this->outputPorts;
         }
 
-        lastStepStartTime_ = currentTime;
-        lastStepEndTime_ = currentTime + stepSize;
-        hasStepped_ = true;
-        return outputPorts_;
-    }
-
-    bool _TryUpdateConfigurationValue(
-        std::string, PySysLinkBase::ConfigurationValue) override
-    {
-        return false;
-    }
-
-private:
-    static std::vector<std::string> getNames(
-        const std::map<std::string, PySysLinkBase::ConfigurationValue>& configuration,
-        const std::string& key)
-    {
-        if (configuration.find(key) == configuration.end()) {
-            return {};
+        void UpdateStates(const std::shared_ptr<PySysLinkBase::SampleTime> sampleTime, double currentTime) override
+        {
+            for (std::size_t i = 0; i < this->inputPorts.size(); i++)
+            {
+                this->inputs[i] = this->inputPorts[i]->GetValue()->TryCastToTyped<double>()->GetPayload();
+                if (!std::isfinite(this->inputs[i]))
+                {
+                    throw std::runtime_error("The input " + std::to_string(i) + " of the ngspice block " + this->GetName() + " is not a finite number");
+                }
+            }
         }
-        return PySysLinkBase::ConfigurationValueManager::
-            TryGetConfigurationValue<std::vector<std::string>>(key, configuration);
-    }
 
-    std::vector<std::string> inputSources_;
-    std::vector<std::string> outputVectors_;
-    std::vector<std::shared_ptr<PySysLinkBase::InputPort>> inputPorts_;
-    std::vector<std::shared_ptr<PySysLinkBase::OutputPort>> outputPorts_;
-    std::unique_ptr<NgspiceSession> session_;
-    std::shared_ptr<PySysLinkBase::SampleTime> sampleTime_;
-    double lastStepStartTime_ = 0.0;
-    double lastStepEndTime_ = 0.0;
-    bool hasStepped_ = false;
-};
+        bool _TryUpdateConfigurationValue(std::string keyName, PySysLinkBase::ConfigurationValue value) override
+        {
+            return false;
+        }
+    };
+} // namespace BlockTypeSupports::NgspiceSupport
 
-}  // namespace BlockTypeSupports::NgspiceSupport
-
-#endif
+#endif /* BLOCK_TYPE_SUPPORTS_NGSPICE_SIMULATION_BLOCK_H */

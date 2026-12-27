@@ -1,10 +1,7 @@
 #ifndef BLOCK_TYPE_SUPPORTS_NGSPICE_SESSION_H
 #define BLOCK_TYPE_SUPPORTS_NGSPICE_SESSION_H
 
-#include "NgspiceApi.h"
-
 #include <algorithm>
-#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
@@ -14,670 +11,375 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
-#include <utility>
 #include <vector>
 
-namespace BlockTypeSupports::NgspiceSupport {
+#include "LoggerInstance.h"
+#include "NgspiceApi.h"
 
-class NgspiceSession {
-public:
-    NgspiceSession(
-        const std::string& libraryPath,
-        const std::string& netlistPath,
-        const std::vector<std::string>& inputSources,
-        const std::vector<std::string>& outputVectors)
-        : api_(libraryPath),
-          netlistPath_(validateNetlist(netlistPath)),
-          outputVectors_(outputVectors),
-          identifier_(nextIdentifier_++)
+namespace BlockTypeSupports::NgspiceSupport
+{
+    // A transient simulation of a circuit that advances step by step. ngspice simulates in its own thread, and it waits
+    // inside of the synchronization callback when it reaches the end of each step.
+    class NgspiceSession
     {
-        configureSources(inputSources);
-        configureOutputs();
-        initializeSimulator();
-    }
-
-    ~NgspiceSession()
-    {
-        stopSimulation();
-        api_.reset();
-    }
-
-    NgspiceSession(const NgspiceSession&) = delete;
-    NgspiceSession& operator=(const NgspiceSession&) = delete;
-
-    void reset()
-    {
-        stopSimulation();
-        api_.reset();
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            std::fill(inputs_.begin(), inputs_.end(), 0.0);
-            std::fill(latestOutputs_.begin(), latestOutputs_.end(), 0.0);
-            diagnostics_.clear();
-            failure_.clear();
-            targetTime_ = 0.0;
-            lastTargetTime_ = 0.0;
-            latestTime_ = 0.0;
-            started_ = false;
-            backgroundRunning_ = false;
-            analysisComplete_ = false;
-            boundaryReached_ = false;
-            continueSimulation_ = false;
-            shuttingDown_ = false;
-        }
-        identifier_ = nextIdentifier_++;
-        initializeSimulator();
-    }
-
-    std::vector<double> advance(
-        double startTime,
-        double stepSize,
-        const std::vector<double>& inputs)
-    {
-        if (!std::isfinite(startTime) || !std::isfinite(stepSize) ||
-            stepSize <= 0.0) {
-            throw std::invalid_argument(
-                "Ngspice simulation time and step size must be finite, and "
-                "the step size must be positive");
-        }
-        if (inputs.size() != inputSources_.size()) {
-            throw std::invalid_argument(
-                "Ngspice input value count does not match configured sources");
-        }
-        for (const double input : inputs) {
-            if (!std::isfinite(input)) {
-                throw std::invalid_argument(
-                    "Ngspice input values must be finite");
-            }
-        }
-        const double targetTime = startTime + stepSize;
-        if (!std::isfinite(targetTime)) {
-            throw std::invalid_argument("Ngspice target time is not finite");
-        }
-
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (!failure_.empty()) {
-            throw std::runtime_error(errorWithDiagnostics(failure_));
-        }
-        if (!started_) {
-            if (std::abs(startTime) > timeTolerance(targetTime, stepSize)) {
-                throw std::runtime_error(
-                    "Ngspice transient simulation must start at time zero");
-            }
-            inputs_ = inputs;
-            targetTime_ = targetTime;
-            boundaryReached_ = false;
-            started_ = true;
-            backgroundRunning_ = true;
-            lock.unlock();
-
-            std::string command = "bg_run";
-            if (api_.command(command.data()) != 0) {
-                lock.lock();
-                backgroundRunning_ = false;
-                failure_ = "ngspice could not start the transient simulation";
-                condition_.notify_all();
-                throw std::runtime_error(errorWithDiagnostics(failure_));
-            }
-            lock.lock();
-        } else {
-            const double tolerance = timeTolerance(lastTargetTime_, stepSize);
-            if (std::abs(startTime - lastTargetTime_) > tolerance) {
-                throw std::runtime_error(
-                    "Ngspice block calls must be consecutive discrete steps");
-            }
-            if (!boundaryReached_) {
-                throw std::runtime_error(
-                    "Ngspice is not waiting at a discrete simulation boundary");
-            }
-            inputs_ = inputs;
-            targetTime_ = targetTime;
-            boundaryReached_ = false;
-            continueSimulation_ = true;
-            condition_.notify_all();
-        }
-
-        condition_.wait(lock, [this] {
-            return boundaryReached_ || analysisComplete_ ||
-                   !backgroundRunning_ || !failure_.empty();
-        });
-
-        if (!failure_.empty()) {
-            throw std::runtime_error(errorWithDiagnostics(failure_));
-        }
-        if (boundaryReached_ ||
-            (analysisComplete_ &&
-             std::abs(latestTime_ - targetTime) <=
-                 timeTolerance(targetTime, stepSize))) {
-            lastTargetTime_ = targetTime;
-            return latestOutputs_;
-        }
-        if (!boundaryReached_) {
-            throw std::runtime_error(errorWithDiagnostics(
-                "ngspice ended before reaching requested endpoint " +
-                std::to_string(targetTime) +
-                " s; increase the .tran stop time to cover the PySysLink "
-                "simulation"));
-        }
-
-        lastTargetTime_ = targetTime;
-        return latestOutputs_;
-    }
-
-private:
-    struct InputSource {
-        char type;
-        std::size_t portIndex;
-    };
-
-    class CallbackGuard {
-    public:
-        explicit CallbackGuard(NgspiceSession* session) : session_(session)
-        {
-            if (session_ != nullptr) {
-                std::lock_guard<std::mutex> lock(session_->mutex_);
-                ++session_->callbacksInFlight_;
-            }
-        }
-
-        ~CallbackGuard()
-        {
-            if (session_ != nullptr) {
-                std::lock_guard<std::mutex> lock(session_->mutex_);
-                --session_->callbacksInFlight_;
-                session_->condition_.notify_all();
-            }
-        }
-
-        CallbackGuard(const CallbackGuard&) = delete;
-        CallbackGuard& operator=(const CallbackGuard&) = delete;
-
     private:
-        NgspiceSession* session_;
-    };
-
-    static std::string normalize(const std::string& value)
-    {
-        std::string result = value;
-        std::transform(result.begin(), result.end(), result.begin(),
-                       [](unsigned char character) {
-                           return static_cast<char>(std::tolower(character));
-                       });
-        return result;
-    }
-
-    static std::string outputVectorKey(const std::string& vector)
-    {
-        const std::string normalized = normalize(vector);
-        if (normalized.size() > 3 && normalized.rfind("v(", 0) == 0 &&
-            normalized.back() == ')') {
-            return normalized.substr(2, normalized.size() - 3);
-        }
-        if (normalized.size() > 3 && normalized.rfind("i(", 0) == 0 &&
-            normalized.back() == ')') {
-            return normalized.substr(2, normalized.size() - 3) + "#branch";
-        }
-        return normalized;
-    }
-
-    static double timeTolerance(double time, double stepSize)
-    {
-        return std::max(1e-15, 1e-9 * std::max(std::abs(time), stepSize));
-    }
-
-    void initializeSimulator()
-    {
-        api_.reset();
-        try {
-            api_.init(
-                &sendChar, &sendStatus, &controlledExit, &sendData, &sendInitData,
-                &backgroundThreadRunning, this);
-            api_.initSync(
-                &getVoltageSourceData, &getCurrentSourceData, &getSyncData,
-                &identifier_, this);
-
-            std::string command = "source " + netlistPath_.string();
-            if (api_.command(command.data()) != 0) {
-                throw std::runtime_error(
-                    errorWithDiagnostics("ngspice could not load the netlist"));
-            }
-        } catch (...) {
-            api_.reset();
-            throw;
-        }
-    }
-
-    void configureSources(const std::vector<std::string>& inputSources)
-    {
-        inputSources_.reserve(inputSources.size());
-        for (std::size_t index = 0; index < inputSources.size(); ++index) {
-            const auto& name = inputSources[index];
-            if (name.empty()) {
-                throw std::invalid_argument(
-                    "Ngspice input source names must not be empty");
-            }
-            const char type = static_cast<char>(
-                std::tolower(static_cast<unsigned char>(name.front())));
-            if (type != 'v' && type != 'i') {
-                throw std::invalid_argument(
-                    "Ngspice input source names must identify voltage (V...) "
-                    "or current (I...) sources: " + name);
-            }
-            if (!sources_.emplace(normalize(name), InputSource{type, index})
-                     .second) {
-                throw std::invalid_argument(
-                    "Duplicate Ngspice input source: " + name);
-            }
-            inputSources_.push_back(name);
-        }
-        inputs_.resize(inputSources_.size(), 0.0);
-    }
-
-    void configureOutputs()
-    {
-        std::unordered_map<std::string, bool> seen;
-        latestOutputs_.resize(outputVectors_.size(), 0.0);
-        for (const auto& vector : outputVectors_) {
-            if (vector.empty()) {
-                throw std::invalid_argument(
-                    "Ngspice output vector names must not be empty");
-            }
-            if (!seen.emplace(outputVectorKey(vector), true).second) {
-                throw std::invalid_argument(
-                    "Duplicate Ngspice output vector: " + vector);
-            }
-        }
-    }
-
-    static std::filesystem::path validateNetlist(const std::string& pathString)
-    {
-        if (pathString.empty()) {
-            throw std::invalid_argument("Ngspice NetlistPath must not be empty");
-        }
-        if (pathString.find_first_of("\" \t\r\n") != std::string::npos) {
-            throw std::invalid_argument(
-                "Ngspice netlist paths must not contain whitespace or quotes");
-        }
-        const std::filesystem::path path =
-            std::filesystem::absolute(pathString);
-        if (!std::filesystem::is_regular_file(path)) {
-            throw std::invalid_argument(
-                "Ngspice netlist file does not exist: " + path.string());
-        }
-
-        std::ifstream netlist(path);
-        if (!netlist) {
-            throw std::runtime_error(
-                "Could not read Ngspice netlist: " + path.string());
-        }
-
-        bool hasTransientAnalysis = false;
-        std::string line;
-        while (std::getline(netlist, line)) {
-            const auto first = line.find_first_not_of(" \t");
-            if (first == std::string::npos || line[first] == '*') {
-                continue;
-            }
-            std::string directive = normalize(line.substr(first));
-            if (directive.rfind(".control", 0) == 0) {
-                throw std::invalid_argument(
-                    "Ngspice netlists used by this block must not contain a "
-                    ".control section");
-            }
-            if (directive.rfind(".tran", 0) == 0 &&
-                (directive.size() == 5 ||
-                 std::isspace(static_cast<unsigned char>(directive[5])))) {
-                hasTransientAnalysis = true;
-            }
-        }
-        if (!hasTransientAnalysis) {
-            throw std::invalid_argument(
-                "Ngspice netlist must contain a .tran analysis");
-        }
-        return path;
-    }
-
-    std::string errorWithDiagnostics(const std::string& message) const
-    {
-        if (diagnostics_.empty()) {
-            return message;
-        }
-        return message + "\nngspice: " + diagnostics_;
-    }
-
-    void stopSimulation() noexcept
-    {
+        struct Source
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            shuttingDown_ = true;
-            continueSimulation_ = true;
-            condition_.notify_all();
-        }
+            char type; // v or i
+            std::size_t index;
+        };
 
-        bool shouldHalt = false;
+        NgspiceApi api;
+        std::vector<std::string> outputNames;
+        std::vector<std::string> outputVectors; // Names of the outputs in the data of ngspice
+        std::map<std::string, Source> sources;
+
+        // The next ones are shared with the thread of ngspice
+        std::mutex mutex;
+        std::condition_variable condition;
+        std::vector<double> inputs;
+        std::vector<double> outputs;
+        double outputsTime = -1.0;
+        double targetTime = 0.0;
+        bool isWaiting = false; // At the target time
+        bool isRunning = false;
+        bool isShuttingDown = false;
+        std::string failure;
+        std::string messages; // Last errors and warnings of ngspice
+        int activeCallbacks = 0;
+
+        // The callbacks are called from C code, so the exceptions cannot leave them
+        template <typename Function>
+        static int RunCallback(void* userData, Function function) noexcept
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            shouldHalt = backgroundRunning_;
-        }
-        if (shouldHalt) {
-            std::string command = "bg_halt";
-            api_.command(command.data());
-        }
-        std::unique_lock<std::mutex> lock(mutex_);
-        condition_.wait(lock, [this] {
-            return !backgroundRunning_ && callbacksInFlight_ == 0;
-        });
-    }
-
-    void recordCallbackFailure(const std::string& message)
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (failure_.empty()) {
-            failure_ = message;
-        }
-        condition_.notify_all();
-    }
-
-    void onData(NgspiceVecValuesAll* values, int vectorCount)
-    {
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (values == nullptr || values->vectors == nullptr ||
-            vectorCount <= 0) {
-            failure_ = "ngspice returned an empty transient data record";
-            condition_.notify_all();
-            return;
-        }
-
-        std::unordered_map<std::string, double> record;
-        bool hasTime = false;
-        double time = 0.0;
-        for (int index = 0; index < vectorCount; ++index) {
-            const auto* vector = values->vectors[index];
-            if (vector == nullptr || vector->name == nullptr) {
-                continue;
+            auto* session = static_cast<NgspiceSession*>(userData);
+            std::unique_lock<std::mutex> lock(session->mutex);
+            session->activeCallbacks++;
+            try
+            {
+                function(*session, lock);
             }
-            const std::string name = normalize(vector->name);
-            record[name] = vector->real;
-            if (vector->isScale || name == "time") {
-                time = vector->real;
-                hasTime = true;
+            catch (const std::exception& e)
+            {
+                if (session->failure.empty())
+                {
+                    session->failure = e.what();
+                }
             }
-        }
-        if (!hasTime) {
-            failure_ = "ngspice transient data did not include its time vector";
-            condition_.notify_all();
-            return;
+            session->activeCallbacks--;
+            session->condition.notify_all();
+            return 0;
         }
 
-        for (std::size_t index = 0; index < outputVectors_.size(); ++index) {
-            const auto found = record.find(outputVectorKey(outputVectors_[index]));
-            if (found == record.end()) {
-                failure_ = "Ngspice output vector was not found: " +
-                           outputVectors_[index];
-                condition_.notify_all();
+        static std::string ToLower(std::string text)
+        {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+            return text;
+        }
+
+        // v(out) is the vector out, and i(v1) is the vector v1#branch
+        static std::string GetVectorName(const std::string& outputName)
+        {
+            const std::string name = ToLower(outputName);
+            if (name.size() > 3 && name.back() == ')' && (name.rfind("v(", 0) == 0 || name.rfind("i(", 0) == 0))
+            {
+                return name.substr(2, name.size() - 3) + (name[0] == 'i' ? "#branch" : "");
+            }
+            return name;
+        }
+
+        static double GetTolerance(double time)
+        {
+            return 1e-9 * std::abs(time) + 1e-18;
+        }
+
+        static std::filesystem::path CheckNetlist(const std::string& netlistPath)
+        {
+            const auto path = std::filesystem::absolute(netlistPath);
+            std::ifstream netlist(path);
+            if (netlistPath.empty() || !std::filesystem::is_regular_file(path) || !netlist)
+            {
+                throw std::invalid_argument("Could not read the netlist: " + path.string());
+            }
+            if (path.string().find_first_of("'\"\r\n") != std::string::npos)
+            {
+                throw std::invalid_argument("The path of a netlist cannot have quotes: " + path.string());
+            }
+
+            bool hasTransientAnalysis = false;
+            std::string line;
+            std::getline(netlist, line); // Title
+            while (std::getline(netlist, line))
+            {
+                line = ToLower(line.substr(std::min(line.find_first_not_of(" \t"), line.size())));
+                const std::string directive = line.substr(0, line.find_first_of(" \t\r"));
+                if (directive == ".control")
+                {
+                    throw std::invalid_argument("The netlist has a .control section, but the block controls the simulation");
+                }
+                hasTransientAnalysis = hasTransientAnalysis || directive == ".tran";
+            }
+            if (!hasTransientAnalysis)
+            {
+                throw std::invalid_argument("The netlist must have a .tran analysis: " + path.string());
+            }
+            return path;
+        }
+
+        void RunCommand(std::string command, const std::string& errorMessage)
+        {
+            const int result = this->api.command(command.data());
+            std::lock_guard<std::mutex> lock(this->mutex);
+            if (result != 0 || !this->failure.empty())
+            {
+                throw std::runtime_error(this->GetErrorMessage(this->failure.empty() ? errorMessage : this->failure));
+            }
+        }
+
+        std::string GetErrorMessage(const std::string& message) const
+        {
+            return this->messages.empty() ? message : message + "\nMessages of ngspice:\n" + this->messages;
+        }
+
+        // Runs until the target time. Needs the lock.
+        std::vector<double> WaitForTarget(std::unique_lock<std::mutex>& lock)
+        {
+            this->condition.wait(lock, [this] { return this->isWaiting || !this->isRunning || !this->failure.empty(); });
+            if (!this->failure.empty())
+            {
+                throw std::runtime_error(this->GetErrorMessage(this->failure));
+            }
+            if (std::abs(this->outputsTime - this->targetTime) > GetTolerance(this->targetTime))
+            {
+                throw std::runtime_error(this->GetErrorMessage(
+                    this->isWaiting ? "ngspice did not give the values at " + std::to_string(this->targetTime) + " s. The start time of the .tran analysis must be 0."
+                                    : "ngspice ended before " + std::to_string(this->targetTime) + " s. The stop time of the .tran analysis must cover the simulation."));
+            }
+            return this->outputs;
+        }
+
+        void Stop() noexcept
+        {
+            std::unique_lock<std::mutex> lock(this->mutex);
+            this->isShuttingDown = true;
+            this->condition.notify_all();
+            if (this->isRunning)
+            {
+                lock.unlock();
+                std::string command = "bg_halt";
+                this->api.command(command.data());
+                lock.lock();
+            }
+            this->condition.wait(lock, [this] { return !this->isRunning && this->activeCallbacks == 0; });
+        }
+
+        void ReadData(const NgspiceVecValuesAll& data)
+        {
+            std::map<std::string, double> values;
+            for (int i = 0; i < data.vectorCount; i++)
+            {
+                values[ToLower(data.vectors[i]->name)] = data.vectors[i]->real;
+            }
+            for (std::size_t i = 0; i < this->outputVectors.size(); i++)
+            {
+                const auto value = values.find(this->outputVectors[i]);
+                if (value == values.end())
+                {
+                    std::string available;
+                    for (const auto& [name, unused] : values)
+                    {
+                        available += (available.empty() ? "" : ", ") + name;
+                    }
+                    throw std::runtime_error("The output " + this->outputNames[i] + " is not in the simulation, that has: " + available);
+                }
+                this->outputs[i] = value->second;
+            }
+            this->outputsTime = values.at("time");
+        }
+
+        // Called in the thread of ngspice before each time step
+        void PrepareTimeStep(double time, double& timeStep, std::unique_lock<std::mutex>& lock)
+        {
+            if (time > this->targetTime + GetTolerance(this->targetTime))
+            {
+                throw std::runtime_error("ngspice advanced after the end of the step");
+            }
+            if (time == 0.0 && this->targetTime == 0.0 && this->outputsTime != 0.0)
+            {
+                // With uic, ngspice does not solve the circuit at time 0. The first outputs are the ones after a very short step.
+                timeStep *= 1e-5;
+                this->targetTime = timeStep;
                 return;
             }
-            latestOutputs_[index] = found->second;
-        }
-
-        latestTime_ = time;
-        condition_.notify_all();
-    }
-
-    int onSyncData(
-        double time,
-        double* deltaTime,
-        int redoStep,
-        int instanceIdentifier,
-        int location)
-    {
-        std::unique_lock<std::mutex> lock(mutex_);
-        if (instanceIdentifier != identifier_) {
-            failure_ =
-                "ngspice synchronization callback identified an unexpected "
-                "library instance";
-            condition_.notify_all();
-            return 0;
-        }
-        if (!failure_.empty() || shuttingDown_ || !started_) {
-            return 0;
-        }
-
-        const double tolerance =
-            timeTolerance(targetTime_, targetTime_ - lastTargetTime_);
-        if (location == 0 && redoStep == 0) {
-            if (time > targetTime_ + tolerance) {
-                failure_ =
-                    "ngspice advanced past the requested discrete endpoint";
-                condition_.notify_all();
-                return 0;
-            }
-            if (std::abs(time - targetTime_) <= tolerance) {
-                boundaryReached_ = true;
-                condition_.notify_all();
-                condition_.wait(lock, [this] {
-                    return continueSimulation_ || shuttingDown_ ||
-                           !failure_.empty();
-                });
-                continueSimulation_ = false;
-                return 0;
+            if (std::abs(time - this->targetTime) <= GetTolerance(this->targetTime))
+            {
+                this->isWaiting = true;
+                this->condition.notify_all();
+                this->condition.wait(lock, [this] { return !this->isWaiting || this->isShuttingDown; });
+                if (this->isShuttingDown)
+                {
+                    return;
+                }
+                // ngspice makes a time point there, and it restarts the integration after it, because the inputs change.
+                // Without the lock, as it may write messages.
+                const double breakpoint = this->targetTime;
+                lock.unlock();
+                this->api.setBreakpoint(breakpoint);
+                lock.lock();
             }
 
-            if (deltaTime == nullptr || !std::isfinite(*deltaTime)) {
-                failure_ = "ngspice supplied an invalid transient time step";
-                condition_.notify_all();
-                return 0;
+            // Without a very short step at the end
+            const double remainingTime = this->targetTime - time;
+            if (timeStep >= remainingTime)
+            {
+                timeStep = remainingTime;
             }
-            if (*deltaTime <= 0.0) {
-                return 0;
-            }
-            const double remaining = targetTime_ - time;
-            if (*deltaTime > remaining) {
-                *deltaTime = remaining;
+            else if (timeStep > 0.9 * remainingTime)
+            {
+                timeStep = remainingTime / 2;
             }
         }
-        return 0;
-    }
 
-    double sourceValue(char* name, char expectedType)
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = name == nullptr ? sources_.end()
-                                           : sources_.find(normalize(name));
-        if (found == sources_.end() || found->second.type != expectedType) {
-            if (failure_.empty()) {
-                failure_ = "ngspice requested an unconfigured external " +
-                           std::string(expectedType == 'v' ? "voltage" : "current") +
-                           " source: " + (name == nullptr ? "" : name);
+        double GetSourceValue(const char* name, char type) const
+        {
+            const auto source = this->sources.find(ToLower(name));
+            if (source == this->sources.end() || source->second.type != type)
+            {
+                throw std::runtime_error("The external source " + std::string(name) + " is not in InputSources");
             }
-            condition_.notify_all();
-            return 0.0;
+            return this->inputs[source->second.index];
         }
-        return inputs_[found->second.portIndex];
-    }
 
-    static int sendChar(char* text, int, void* userData) noexcept
-    {
-        auto* session = static_cast<NgspiceSession*>(userData);
-        if (session == nullptr || text == nullptr) {
-            return 0;
-        }
-        CallbackGuard callbackGuard(session);
-        try {
-            std::lock_guard<std::mutex> lock(session->mutex_);
-            const std::string message(text);
-            if (session->diagnostics_.size() < 4096) {
-                session->diagnostics_.append(
-                    message.substr(0, 4095 - session->diagnostics_.size()));
-                session->diagnostics_.push_back('\n');
-            }
-            if (message.find("No. of Data Rows") != std::string::npos) {
-                session->analysisComplete_ = true;
-                session->condition_.notify_all();
-            }
-        } catch (...) {
-        }
-        return 0;
-    }
-
-    static int sendStatus(char*, int, void*) noexcept
-    {
-        return 0;
-    }
-
-    static int controlledExit(
-        int status, int, int, int, void* userData) noexcept
-    {
-        auto* session = static_cast<NgspiceSession*>(userData);
-        if (session != nullptr) {
-            CallbackGuard callbackGuard(session);
-            try {
-                std::lock_guard<std::mutex> lock(session->mutex_);
-                session->failure_ =
-                    "ngspice terminated unexpectedly with status " +
-                    std::to_string(status);
-                session->analysisComplete_ = true;
-                session->backgroundRunning_ = false;
-                session->condition_.notify_all();
-            } catch (...) {
+        void AddMessage(const std::string& message)
+        {
+            // Messages start with the stream where ngspice would write them
+            const bool isError = message.rfind("stderr", 0) == 0;
+            const std::string text = message.substr(std::min<std::size_t>(message.find(' '), message.size() - 1) + 1);
+            LoggerInstance::GetLogger()->log(isError ? spdlog::level::warn : spdlog::level::debug, "ngspice: {}", text);
+            if (isError)
+            {
+                constexpr std::size_t maximumSize = 4096;
+                this->messages += text + "\n";
+                if (this->messages.size() > maximumSize)
+                {
+                    this->messages.erase(0, this->messages.size() - maximumSize);
+                }
             }
         }
-        return 0;
-    }
 
-    static int sendData(
-        NgspiceVecValuesAll* values,
-        int vectorCount,
-        int,
-        void* userData) noexcept
-    {
-        auto* session = static_cast<NgspiceSession*>(userData);
-        if (session != nullptr) {
-            CallbackGuard callbackGuard(session);
-            try {
-                session->onData(values, vectorCount);
-            } catch (...) {
-                session->recordCallbackFailure(
-                    "An exception occurred while reading ngspice output data");
+        static int OnMessage(char* text, int, void* userData)
+        {
+            return RunCallback(userData, [&](NgspiceSession& session, auto&) { session.AddMessage(text); });
+        }
+
+        static int OnStatus(char*, int, void*) { return 0; }
+
+        static int OnExit(int status, int, int, int, void* userData)
+        {
+            return RunCallback(userData, [&](NgspiceSession& session, auto&) {
+                session.isRunning = false;
+                throw std::runtime_error("ngspice ended with an error, status " + std::to_string(status));
+            });
+        }
+
+        static int OnData(NgspiceVecValuesAll* data, int, int, void* userData)
+        {
+            return RunCallback(userData, [&](NgspiceSession& session, auto&) { session.ReadData(*data); });
+        }
+
+        static int OnInitialData(void*, int, void*) { return 0; }
+
+        static int OnThreadStateChanged(int isStopped, int, void* userData)
+        {
+            return RunCallback(userData, [&](NgspiceSession& session, auto&) { session.isRunning = !isStopped; });
+        }
+
+        static int OnVoltageSource(double* value, double, char* name, int, void* userData)
+        {
+            return RunCallback(userData, [&](NgspiceSession& session, auto&) { *value = session.GetSourceValue(name, 'v'); });
+        }
+
+        static int OnCurrentSource(double* value, double, char* name, int, void* userData)
+        {
+            return RunCallback(userData, [&](NgspiceSession& session, auto&) { *value = session.GetSourceValue(name, 'i'); });
+        }
+
+        static int OnSynchronization(double time, double* timeStep, double, int isStepRepeated, int, int location, void* userData)
+        {
+            return RunCallback(userData, [&](NgspiceSession& session, std::unique_lock<std::mutex>& lock) {
+                // The location 0 is before a step, and the 1 is after it
+                if (location == 0 && !isStepRepeated && session.failure.empty() && !session.isShuttingDown)
+                {
+                    session.PrepareTimeStep(time, *timeStep, lock);
+                }
+            });
+        }
+
+    public:
+        NgspiceSession(const std::string& libraryPath, const std::string& netlistPath, const std::vector<std::string>& inputSources, const std::vector<std::string>& outputs)
+            : api(libraryPath), outputNames(outputs), inputs(inputSources.size(), 0.0), outputs(outputs.size(), 0.0)
+        {
+            for (std::size_t i = 0; i < inputSources.size(); i++)
+            {
+                const std::string name = ToLower(inputSources[i]);
+                if (name.empty() || (name[0] != 'v' && name[0] != 'i'))
+                {
+                    throw std::invalid_argument("The input sources must be voltage (V...) or current (I...) sources, but there is one called '" + inputSources[i] + "'");
+                }
+                if (!this->sources.insert({name, Source{name[0], i}}).second)
+                {
+                    throw std::invalid_argument("The input source " + inputSources[i] + " is repeated");
+                }
             }
-        }
-        return 0;
-    }
-
-    static int sendInitData(void*, int, void*) noexcept
-    {
-        return 0;
-    }
-
-    static int backgroundThreadRunning(
-        int notRunning, int, void* userData) noexcept
-    {
-        auto* session = static_cast<NgspiceSession*>(userData);
-        if (session != nullptr) {
-            CallbackGuard callbackGuard(session);
-            try {
-                std::lock_guard<std::mutex> lock(session->mutex_);
-                session->backgroundRunning_ = (notRunning == 0);
-                session->condition_.notify_all();
-            } catch (...) {
+            for (const auto& name : outputs)
+            {
+                this->outputVectors.push_back(GetVectorName(name));
             }
-        }
-        return 0;
-    }
+            const auto path = CheckNetlist(netlistPath);
 
-    static int getVoltageSourceData(
-        double* value,
-        double,
-        char* name,
-        int,
-        void* userData) noexcept
-    {
-        auto* session = static_cast<NgspiceSession*>(userData);
-        if (session == nullptr || value == nullptr) {
-            return 0;
+            this->api.init(&OnMessage, &OnStatus, &OnExit, &OnData, &OnInitialData, &OnThreadStateChanged, this);
+            this->api.initSync(&OnVoltageSource, &OnCurrentSource, &OnSynchronization, nullptr, this);
+            this->RunCommand("source '" + path.string() + "'", "ngspice could not load the netlist " + path.string());
         }
-        CallbackGuard callbackGuard(session);
-        try {
-            *value = session->sourceValue(name, 'v');
-        } catch (...) {
-            session->recordCallbackFailure(
-                "Could not provide an ngspice external voltage source value");
+
+        ~NgspiceSession()
+        {
+            this->Stop();
+            this->api.reset();
         }
-        return 0;
-    }
 
-    static int getCurrentSourceData(
-        double* value,
-        double,
-        char* name,
-        int,
-        void* userData) noexcept
-    {
-        auto* session = static_cast<NgspiceSession*>(userData);
-        if (session == nullptr || value == nullptr) {
-            return 0;
+        NgspiceSession(const NgspiceSession&) = delete;
+        NgspiceSession& operator=(const NgspiceSession&) = delete;
+
+        // Outputs at time 0, with all the inputs at 0
+        std::vector<double> Start()
+        {
+            this->isRunning = true;
+            try
+            {
+                this->RunCommand("bg_run", "ngspice could not start the simulation");
+            }
+            catch (...)
+            {
+                std::lock_guard<std::mutex> lock(this->mutex);
+                this->isRunning = false;
+                throw;
+            }
+            std::unique_lock<std::mutex> lock(this->mutex);
+            return this->WaitForTarget(lock);
         }
-        CallbackGuard callbackGuard(session);
-        try {
-            *value = session->sourceValue(name, 'i');
-        } catch (...) {
-            session->recordCallbackFailure(
-                "Could not provide an ngspice external current source value");
+
+        // Outputs at a later time, with constant inputs since the last one
+        std::vector<double> AdvanceTo(double time, const std::vector<double>& inputs)
+        {
+            std::unique_lock<std::mutex> lock(this->mutex);
+            this->inputs = inputs;
+            this->targetTime = time;
+            this->isWaiting = false;
+            this->condition.notify_all();
+            return this->WaitForTarget(lock);
         }
-        return 0;
-    }
+    };
+} // namespace BlockTypeSupports::NgspiceSupport
 
-    static int getSyncData(
-        double time,
-        double* deltaTime,
-        double,
-        int redoStep,
-        int instanceIdentifier,
-        int location,
-        void* userData) noexcept
-    {
-        auto* session = static_cast<NgspiceSession*>(userData);
-        if (session == nullptr) {
-            return 0;
-        }
-        CallbackGuard callbackGuard(session);
-        try {
-            return session->onSyncData(
-                time, deltaTime, redoStep, instanceIdentifier, location);
-        } catch (...) {
-            session->recordCallbackFailure(
-                "An exception occurred in the ngspice synchronization callback");
-            return 0;
-        }
-    }
-
-    inline static std::atomic<int> nextIdentifier_{1};
-
-    NgspiceApi api_;
-    std::mutex mutex_;
-    std::condition_variable condition_;
-    std::size_t callbacksInFlight_ = 0;
-    std::filesystem::path netlistPath_;
-    std::vector<std::string> inputSources_;
-    std::vector<std::string> outputVectors_;
-    std::vector<double> inputs_;
-    std::vector<double> latestOutputs_;
-    std::unordered_map<std::string, InputSource> sources_;
-    std::string diagnostics_;
-    std::string failure_;
-    int identifier_ = 0;
-    double targetTime_ = 0.0;
-    double lastTargetTime_ = 0.0;
-    double latestTime_ = 0.0;
-    bool started_ = false;
-    bool backgroundRunning_ = false;
-    bool analysisComplete_ = false;
-    bool boundaryReached_ = false;
-    bool continueSimulation_ = false;
-    bool shuttingDown_ = false;
-};
-
-}  // namespace BlockTypeSupports::NgspiceSupport
-
-#endif
+#endif /* BLOCK_TYPE_SUPPORTS_NGSPICE_SESSION_H */

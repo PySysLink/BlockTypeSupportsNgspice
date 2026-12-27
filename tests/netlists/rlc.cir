@@ -1,0 +1,8 @@
+Series RLC circuit, with a natural frequency of 1000 rad/s and a damping ratio of 0.1
+Vdrive in 0 dc 0 external
+R1 in a 2
+L1 a out 10m
+C1 out 0 100u
+.options reltol=1e-5
+.tran 10m 20m 0 10u
+.end
