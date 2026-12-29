@@ -8,6 +8,10 @@ from pathlib import Path
 import yaml
 import pysyslink_toolkit
 from pysyslink_toolkit.BlockRenderInformation import BlockRenderInformation
+from pysyslink_toolkit.ConfigurationFiles import (
+    TOOLKIT_CONFIGURATION,
+    get_configuration_file,
+)
 from pysyslink_toolkit.HighLevelBlock import HighLevelBlock
 from pysyslink_toolkit.LowLevelBlockStructure import LowLevelBlock, LowLevelBlockStructure
 
@@ -299,15 +303,12 @@ class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
     def _get_toolkit_config_path(pslk_path):
         with Path(pslk_path).open("r", encoding="utf-8") as pslk_file:
             system_configuration = json.load(pslk_file)
-        configured_path = system_configuration.get(
-            "toolkit_configuration_path"
+        configured_path = get_configuration_file(
+            system_configuration, TOOLKIT_CONFIGURATION, str(pslk_path)
         )
-        if not configured_path:
+        if configured_path is None:
             return None
-        path = Path(configured_path)
-        if not path.is_absolute():
-            path = Path(pslk_path).resolve().parent / path
-        path = path.resolve()
+        path = Path(configured_path).resolve()
         if not path.is_file():
             raise FileNotFoundError(
                 f"Toolkit configuration does not exist: {path}"

@@ -91,6 +91,13 @@ def test_compiled_block(plugin, pslk_path):
     }
 
 
+def test_reserved_name_of_the_toolkit_configuration(plugin, pslk_path):
+    pslk_path.write_text("{}")
+    (pslk_path.parent / "toolkit.yaml").rename(pslk_path.parent / "toolkit_config.yaml")
+    block = compile_block(plugin, pslk_path, OutputVectors=["v(out)"])
+    assert block["NgspiceLibraryPath[string]"] == str(pslk_path.parent / "libngspice.so")
+
+
 def test_port_labels(plugin, pslk_path):
     _, render = create_block(plugin, pslk_path, InputSources=["Vdrive"], OutputVectors=["v(out)", "i(Vdrive)"])
     assert render.input_port_labels == ["Vdrive"]
