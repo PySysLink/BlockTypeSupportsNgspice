@@ -119,7 +119,7 @@ namespace BlockTypeSupports::NgspiceSupport
                 this->inputs[i] = this->inputPorts[i]->GetValue()->TryCastToTyped<double>()->GetPayload();
                 if (!std::isfinite(this->inputs[i]))
                 {
-                    throw std::runtime_error("The input " + std::to_string(i) + " of the ngspice block " + this->GetName() + " is not a finite number");
+                    throw std::runtime_error("The input " + std::to_string(i) + " is not a finite number");
                 }
             }
         }
