@@ -9,22 +9,28 @@ blockLibraries:
   - name: NgspiceBlocks
     blockTypes:
       - name: Ngspice
+        description: Simulates an electronic circuit with ngspice. It is the low level version of the Ngspice block.
         configurationValues:
           - name: NetlistPath
             defaultValue: ""
             type: file
+            description: Netlist with a .tran analysis
           - name: NgspiceLibraryPath
             defaultValue: ""
             type: file
+            description: File of the ngspice library, or empty to use the one that the system finds
           - name: InputSources
             defaultValue: []
             type: string[]
+            description: Sources of the netlist that are driven by the inputs, one for each port
           - name: OutputVectors
             defaultValue: []
             type: string[]
+            description: Vectors of ngspice for the outputs, like v(out) or i(Vdrive), one for each port
           - name: SampleTime
             defaultValue: -1
             type: double
+            description: Discrete sample time, or -1 to inherit it
         inputPortNumber: length(InputSources)
         outputPortNumber: length(OutputVectors)
         inputPortTypes:
