@@ -35,7 +35,8 @@ sudo cmake --install build
 
 The tests use the ngspice library that the system finds, and they are skipped
 if there is none. To use another one, configure with
-`-DNGSPICE_TEST_LIBRARY_PATH=/path/to/libngspice.so`.
+`-DNGSPICE_TEST_LIBRARY_PATH=/path/to/libngspice.so`. In Windows it is `ngspice.dll`, or
+`libngspice-0.dll` in MSYS2.
 
 ## License
 
