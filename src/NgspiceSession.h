@@ -339,7 +339,8 @@ namespace BlockTypeSupports::NgspiceSupport
 
             this->api.init(&OnMessage, &OnStatus, &OnExit, &OnData, &OnInitialData, &OnThreadStateChanged, this);
             this->api.initSync(&OnVoltageSource, &OnCurrentSource, &OnSynchronization, nullptr, this);
-            this->RunCommand("source '" + path.string() + "'", "ngspice could not load the netlist " + path.string());
+            // With "/" also in Windows, as "\" is special for ngspice
+            this->RunCommand("source '" + path.generic_string() + "'", "ngspice could not load the netlist " + path.string());
         }
 
         ~NgspiceSession()

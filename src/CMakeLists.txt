@@ -6,15 +6,6 @@ add_library(BlockTypeSupportsNgspiceSupport SHARED
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 
-find_package(yaml-cpp REQUIRED)
-
-add_library(yaml-cpp-static STATIC IMPORTED)
-
-set_target_properties(yaml-cpp-static PROPERTIES
-    IMPORTED_LOCATION "/usr/lib64/libyaml-cpp.a"
-    INTERFACE_INCLUDE_DIRECTORIES "/usr/include"
-)
-
 find_package(Eigen3 REQUIRED NO_MODULE)
 
 # -------------------------------------------------------------------
@@ -42,10 +33,11 @@ target_include_directories(BlockTypeSupportsNgspiceSupport PUBLIC ${PySysLinkBas
 target_link_libraries(BlockTypeSupportsNgspiceSupport
     PRIVATE
         PySysLinkBase::PySysLinkBase
-        yaml-cpp-static
         Eigen3::Eigen
         ${CMAKE_DL_LIBS}
 )
+
+pysyslink_link_yaml_cpp(BlockTypeSupportsNgspiceSupport)
 
 # The log messages
 pysyslink_link_logging(BlockTypeSupportsNgspiceSupport)
@@ -64,7 +56,4 @@ target_include_directories(BlockTypeSupportsNgspiceSupport
         $<INSTALL_INTERFACE:include>                   # Include path for the installed tree
 )
 
-target_link_options(BlockTypeSupportsNgspiceSupport PRIVATE
-    -static-libstdc++
-    -static-libgcc
-)
+pysyslink_set_link_options(BlockTypeSupportsNgspiceSupport)

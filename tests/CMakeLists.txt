@@ -22,7 +22,8 @@ target_compile_definitions(NgspiceTests PRIVATE
     LIBRARY_WITHOUT_NGSPICE="$<TARGET_FILE:BlockTypeSupportsNgspiceSupport>"
 )
 target_link_libraries(NgspiceTests PRIVATE
-    PySysLinkBase::PySysLinkBase gtest_main Eigen3::Eigen yaml-cpp ${CMAKE_DL_LIBS})
+    PySysLinkBase::PySysLinkBase gtest_main Eigen3::Eigen ${CMAKE_DL_LIBS})
+pysyslink_link_yaml_cpp(NgspiceTests)
 pysyslink_link_logging(NgspiceTests)
 add_dependencies(NgspiceTests BlockTypeSupportsNgspiceSupport)
 

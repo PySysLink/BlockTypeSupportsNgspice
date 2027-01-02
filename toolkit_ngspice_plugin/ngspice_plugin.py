@@ -295,8 +295,9 @@ class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
             if path.is_file():
                 return path.resolve()
         raise FileNotFoundError(
-            "Could not locate libngspice.so. Set ngspice_library_path in "
-            "the toolkit configuration file."
+            "Could not locate the ngspice library "
+            f"({'ngspice.dll' if os.name == 'nt' else 'libngspice.so'}). Set "
+            "ngspice_library_path in the toolkit configuration file."
         )
 
     @staticmethod
@@ -316,7 +317,31 @@ class NgspicePlugin(pysyslink_toolkit.BlockLibraryPlugin):
         return path
 
     @staticmethod
-    def _default_library_candidates():
+    def _windows_library_candidates():
+        # The DLL is called ngspice.dll in the package of its web page, and
+        # libngspice-0.dll in MSYS2. Both are usually outside of PATH.
+        directories = [
+            Path(directory)
+            for directory in os.environ.get("PATH", "").split(os.pathsep)
+            if directory
+        ] + [
+            Path("C:/Spice64_dll/dll-vs"),
+            Path("C:/Spice64_dll/dll-mingw"),
+            Path("C:/Program Files/Spice64_dll/dll-vs"),
+            Path("C:/Program Files/Spice64_dll/dll-mingw"),
+            Path("C:/msys64/ucrt64/bin"),
+        ]
+        return [
+            directory / name
+            for directory in directories
+            for name in ("ngspice.dll", "libngspice-0.dll")
+        ]
+
+    @classmethod
+    def _default_library_candidates(cls):
+        if os.name == "nt":
+            return cls._windows_library_candidates()
+
         candidates = []
         library_name = ctypes.util.find_library("ngspice")
         if library_name and os.path.isabs(library_name):

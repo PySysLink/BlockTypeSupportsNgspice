@@ -40,7 +40,7 @@ install(TARGETS BlockTypeSupportsNgspiceSupport
     EXPORT BlockTypeSupportsNgspiceSupportTargets
     ARCHIVE DESTINATION ${PLUGIN_INSTALL_DIR}
     LIBRARY DESTINATION ${PLUGIN_INSTALL_DIR}
-    RUNTIME DESTINATION bin)
+    RUNTIME DESTINATION ${PLUGIN_INSTALL_DIR}) # The DLL, in Windows
 
 configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/ngspice_support.pslkbtsp.yaml.in

@@ -1,8 +1,6 @@
 #ifndef BLOCK_TYPE_SUPPORTS_NGSPICE_API_H
 #define BLOCK_TYPE_SUPPORTS_NGSPICE_API_H
 
-#include <dlfcn.h>
-#include <link.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -11,8 +9,12 @@
 #include <string>
 #include <vector>
 
+#include <PySysLinkBase/DynamicLibrary.h>
+
 namespace BlockTypeSupports::NgspiceSupport
 {
+    namespace DynamicLibrary = PySysLinkBase::DynamicLibrary;
+
     // The types of sharedspice.h, that is not needed to build the plugin
     struct NgspiceVecValue
     {
@@ -53,25 +55,17 @@ namespace BlockTypeSupports::NgspiceSupport
         // Without a path, it is the library that the system finds
         explicit NgspiceApi(const std::string& libraryPath)
         {
-            const std::vector<std::string> candidates = libraryPath.empty() ? std::vector<std::string>{"libngspice.so.0", "libngspice.so"} : std::vector<std::string>{libraryPath};
+            const std::vector<std::string> candidates = libraryPath.empty() ? GetDefaultNames() : std::vector<std::string>{libraryPath};
             std::string error;
             for (const std::string& candidate : candidates)
             {
-                if (void* loadedLibrary = ::dlopen(candidate.c_str(), RTLD_NOW | RTLD_NOLOAD | RTLD_LOCAL))
-                {
-                    const std::string path = GetLibraryPath(loadedLibrary);
-                    ::dlclose(loadedLibrary);
-                    this->library = OpenCopy(path);
-                }
-                else
-                {
-                    this->library = ::dlopen(candidate.c_str(), RTLD_NOW | RTLD_LOCAL);
-                }
+                const std::string loadedPath = GetLoadedPath(candidate);
+                this->library = loadedPath.empty() ? DynamicLibrary::Open(candidate) : this->OpenCopy(loadedPath);
                 if (this->library != nullptr)
                 {
                     break;
                 }
-                error = GetLoaderError();
+                error = candidate + ": " + DynamicLibrary::GetError();
             }
             if (this->library == nullptr)
             {
@@ -88,14 +82,14 @@ namespace BlockTypeSupports::NgspiceSupport
             }
             catch (...)
             {
-                ::dlclose(this->library);
+                this->Close();
                 throw;
             }
         }
 
         ~NgspiceApi()
         {
-            ::dlclose(this->library);
+            this->Close();
         }
 
         NgspiceApi(const NgspiceApi&) = delete;
@@ -103,42 +97,64 @@ namespace BlockTypeSupports::NgspiceSupport
 
     private:
         void* library = nullptr;
+        std::filesystem::path copy; // Of the library, empty if it is the library itself
 
-        static std::string GetLoaderError()
+        static std::vector<std::string> GetDefaultNames()
         {
-            const char* error = ::dlerror();
-            return error == nullptr ? "unknown error" : error;
+#ifdef _WIN32
+            return {"ngspice.dll", "libngspice-0.dll"}; // The ones of its web page and of MSYS2
+#else
+            return {"libngspice.so.0", "libngspice.so"};
+#endif
         }
 
-        static std::string GetLibraryPath(void* library)
+        // The file of the library if it is already loaded, or empty
+        static std::string GetLoadedPath(const std::string& library)
         {
-            link_map* map = nullptr;
-            if (::dlinfo(library, RTLD_DI_LINKMAP, &map) != 0)
+            void* loadedLibrary = DynamicLibrary::Open(library, DynamicLibrary::ONLY_LOADED);
+            if (loadedLibrary == nullptr)
             {
-                throw std::runtime_error("Could not find the file of the ngspice library: " + GetLoaderError());
+                return "";
             }
-            return map->l_name;
+            const std::string path = DynamicLibrary::GetPathOf(DynamicLibrary::FindSymbol(loadedLibrary, "ngSpice_Init"));
+            DynamicLibrary::Close(loadedLibrary);
+            return path;
         }
 
-        // The file is not needed once it is loaded
-        static void* OpenCopy(const std::string& path)
+        void* OpenCopy(const std::string& path)
         {
             static std::atomic<int> copies{0};
-            const auto copy = std::filesystem::temp_directory_path() / ("pysyslink_ngspice_" + std::to_string(::getpid()) + "_" + std::to_string(copies++) + ".so");
-            std::filesystem::copy_file(path, copy, std::filesystem::copy_options::overwrite_existing);
-            void* library = ::dlopen(copy.c_str(), RTLD_NOW | RTLD_LOCAL);
-            std::error_code error;
-            std::filesystem::remove(copy, error);
+            this->copy = std::filesystem::temp_directory_path() /
+                ("pysyslink_ngspice_" + std::to_string(::getpid()) + "_" + std::to_string(copies++) + DynamicLibrary::EXTENSION);
+            std::filesystem::copy_file(std::filesystem::u8path(path), this->copy, std::filesystem::copy_options::overwrite_existing);
+            void* library = DynamicLibrary::Open(this->copy.u8string());
+            this->RemoveCopy();
             return library;
+        }
+
+        // In Linux the file is not needed once it is loaded, but in Windows it can not be removed until it is closed
+        void RemoveCopy()
+        {
+            std::error_code error;
+            std::filesystem::remove(this->copy, error);
+        }
+
+        void Close()
+        {
+            DynamicLibrary::Close(this->library);
+            if (!this->copy.empty())
+            {
+                this->RemoveCopy();
+            }
         }
 
         template <typename Function>
         void LoadFunction(Function& function, const char* name)
         {
-            function = reinterpret_cast<Function>(::dlsym(this->library, name));
+            function = reinterpret_cast<Function>(DynamicLibrary::FindSymbol(this->library, name));
             if (function == nullptr)
             {
-                throw std::runtime_error("The ngspice library " + GetLibraryPath(this->library) + " does not have the function " + name);
+                throw std::runtime_error(std::string("The ngspice library does not have the function ") + name);
             }
         }
     };
